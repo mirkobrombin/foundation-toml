@@ -1,6 +1,7 @@
 package toml
 
 import std.text
+import vec
 
 methods reader {
     fn string(&self) String {
@@ -37,19 +38,19 @@ methods reader {
 
     fn basic(&self) String {
         self.at += 1
-        var out = ""
+        var out = vec.NewText()
         var start = self.at
         while self.peek() != 34 && !self.failed() {
             if self.peek() != 92 {
                 self.plain()
                 continue
             }
-            out += self.part(start, self.at) + self.escape()
+            out.Add(self.part(start, self.at) + self.escape())
             start = self.at
         }
-        out += self.part(start, self.at)
+        out.Add(self.part(start, self.at))
         self.at += 1
-        out
+        out.Take()
     }
 
     // Steps over one byte or line end of a string of several lines.
@@ -97,21 +98,21 @@ methods reader {
     fn longBasic(&self) String {
         self.at += 3
         discard self.lineEnd()
-        var out = ""
+        var out = vec.NewText()
         var start = self.at
         while !self.failed() {
             if self.closing("\"\"\"", 34) > 0 {
-                out += self.part(start, self.at)
+                out.Add(self.part(start, self.at))
                 self.at += 3
-                return out
+                return out.Take()
             }
             if self.peek() != 92 {
                 self.plainLong()
                 continue
             }
-            out += self.part(start, self.at)
+            out.Add(self.part(start, self.at))
             if !self.joinedLine() {
-                out += self.escape()
+                out.Add(self.escape())
             }
             start = self.at
         }

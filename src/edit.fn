@@ -7,7 +7,8 @@ import vec
 // Returns a text as a TOML string in quotes.
 fn Quote(value String) String {
     const size = text.ByteLen(value)
-    var out = "\""
+    var out = vec.NewText()
+    out.Add("\"")
     var start u64 = 0
     var at u64 = 0
     while at < size {
@@ -16,12 +17,13 @@ fn Quote(value String) String {
         }
         const special = code < 32 || code == 34 || code == 92 || code == 127
         if special {
-            out += sliceOf(value, start, at) + quoted(code)
+            out.Add(sliceOf(value, start, at) + quoted(code))
             start = at + 1
         }
         at += 1
     }
-    out + sliceOf(value, start, size) + "\""
+    out.Add(sliceOf(value, start, size) + "\"")
+    out.Take()
 }
 
 fn sliceOf(value String, start u64, end u64) String {
