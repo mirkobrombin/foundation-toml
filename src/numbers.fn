@@ -1,0 +1,302 @@
+package toml
+
+import datetime
+import reals
+import std.parse
+import std.text
+
+methods reader {
+    // Reads a number, a date or a time.
+    fn number(&self) entry {
+        if self.looksLikeTime() return self.moment()
+        const start = self.at
+        const signed = self.accept(43) || self.accept(45)
+        if self.follows("inf") || self.follows("nan") {
+            return self.special(start)
+        }
+        var base u64 = 0
+        if self.peek() == 48 {
+            base = baseOf(self.ahead(1))
+        }
+        if base > 0 {
+            if signed {
+                self.fail("only a decimal number may have a sign")
+            }
+            return self.based(base)
+        }
+        const digits = self.at
+        self.digits()
+        if self.at > digits + 1 && self.byte(digits) == 48 {
+            self.fail("a number cannot start with zero")
+        }
+        if self.peek() == 46 || isExponent(self.peek()) {
+            return self.fraction(start)
+        }
+        const read = parse.I64(self.compact(start)) else {
+            self.fail("number does not fit 64 bits")
+            return newEntry(.Integer, .Closed)
+        }
+        whole(read)
+    }
+
+    fn byte(self, index u64) i32 {
+        const code = text.ByteAt(self.source, index) else {
+            return -1
+        }
+        const byte = i32.From(code) else {
+            return -1
+        }
+        byte
+    }
+
+    // Steps over digits, which single underscores may part.
+    fn digits(&self) void {
+        const start = self.at
+        while isDigit(self.peek()) {
+            self.at += 1
+            if self.peek() == 95 && isDigit(self.ahead(1)) {
+                self.at += 1
+            }
+        }
+        if self.at == start {
+            self.fail("expected a value")
+        }
+    }
+
+    // Returns what was read since a place, without the underscores and the
+    // plus sign.
+    fn compact(self, start u64) String {
+        var out = ""
+        var from = start
+        var at = start
+        while at < self.at {
+            const code = self.byte(at)
+            if code == 95 || (code == 43 && at == start) {
+                out += self.part(from, at)
+                from = at + 1
+            }
+            at += 1
+        }
+        out + self.part(from, self.at)
+    }
+
+    fn special(&self, start u64) entry {
+        const infinite = self.peek() == 105
+        const negative = self.byte(start) == 45
+        self.at += 3
+        // The exponent bits all set mean infinity, or not a number when any
+        // other bit is set.
+        var value = reals.FromBits(0x7FF8000000000000)
+        if infinite {
+            value = reals.FromBits(0x7FF0000000000000)
+        }
+        real(-value if negative else value)
+    }
+
+    fn based(&self, base u64) entry {
+        self.at += 2
+        var value u64 = 0
+        var fits = true
+        const start = self.at
+        while digitIn(self.peek(), base) < base {
+            const digit = digitIn(self.peek(), base)
+            fits = fits && value <= (9223372036854775807 - digit) / base
+            if fits {
+                value = value * base + digit
+            }
+            self.at += 1
+            if self.peek() == 95 && digitIn(self.ahead(1), base) < base {
+                self.at += 1
+            }
+        }
+        if self.at == start {
+            self.fail("expected a digit")
+        }
+        const read = i64.From(value) else {
+            fits = false
+            0
+        }
+        if !fits {
+            self.fail("number does not fit 64 bits")
+        }
+        whole(read)
+    }
+
+    fn fraction(&self, start u64) entry {
+        if self.accept(46) {
+            self.digits()
+        }
+        if isExponent(self.peek()) {
+            self.at += 1
+            const signed = self.accept(43) || self.accept(45)
+            self.digits()
+        }
+        const value = parse.F64(self.compact(start)) else {
+            self.fail("number is out of range")
+            return newEntry(.Float, .Closed)
+        }
+        real(value)
+    }
+
+    fn looksLikeTime(self) bool {
+        var count u64 = 0
+        while count < 5 && isDigit(self.ahead(count)) {
+            count += 1
+        }
+        if count == 2 return self.ahead(2) == 58
+        count == 4 && self.ahead(4) == 45
+    }
+
+    // Reads exactly as many digits as asked.
+    fn fixed(&self, count u64) i64 {
+        var value i64 = 0
+        var read u64 = 0
+        while read < count {
+            if !isDigit(self.peek()) {
+                self.fail("expected a digit")
+                return 0
+            }
+            value = value * 10 + i64.From(self.peek() - 48)
+            self.at += 1
+            read += 1
+        }
+        value
+    }
+
+    fn date(&self) datetime.Date {
+        const year = self.fixed(4)
+        self.expect(45, "-")
+        const month = self.fixed(2)
+        self.expect(45, "-")
+        const day = self.fixed(2)
+        const read = datetime.NewDate(year, month, day) else {
+            self.fail("no such date")
+            return datetime.FromDays(0)
+        }
+        read
+    }
+
+    // Reads a time of day. The seconds may be missing, and digits past the
+    // ninth of a fraction are dropped.
+    fn clock(&self) datetime.Clock {
+        const hour = self.fixed(2)
+        self.expect(58, ":")
+        const minute = self.fixed(2)
+        var second i64 = 0
+        var nanosecond i64 = 0
+        if self.accept(58) {
+            second = self.fixed(2)
+            if self.accept(46) {
+                nanosecond = self.nanoseconds()
+            }
+        }
+        const read = datetime.NewClock(hour, minute, second, nanosecond)
+        const clock = read else {
+            self.fail("no such time")
+            return datetime.FromUnix(0).Clock()
+        }
+        clock
+    }
+
+    fn nanoseconds(&self) i64 {
+        var value = self.fixed(1) * 100000000
+        var scale i64 = 10000000
+        while isDigit(self.peek()) {
+            value += i64.From(self.peek() - 48) * scale
+            scale = scale / 10
+            self.at += 1
+        }
+        value
+    }
+
+    // Tells whether a time comes after a date. A blank may stand for the T.
+    fn separated(&self) bool {
+        const code = self.peek()
+        const blank = code == 32 && isDigit(self.ahead(1))
+        if code != 84 && code != 116 && !blank return false
+        self.at += 1
+        true
+    }
+
+    fn moment(&self) entry {
+        if self.ahead(2) == 58 {
+            var out = newEntry(.Time, .Closed)
+            const day = datetime.FromDays(0)
+            out.held = .Wall(Local { Date = day Clock = self.clock() })
+            return out
+        }
+        const date = self.date()
+        if !self.separated() {
+            var out = newEntry(.Date, .Closed)
+            const clock = datetime.FromUnix(0).Clock()
+            out.held = .Wall(Local { Date = date Clock = clock })
+            return out
+        }
+        const clock = self.clock()
+        if !self.zoned() {
+            var out = newEntry(.DateTime, .Closed)
+            out.held = .Wall(Local { Date = date Clock = clock })
+            return out
+        }
+        var out = newEntry(.Stamp, .Closed)
+        out.held = .Moment(datetime.Combine(date, clock, self.offset()))
+        out
+    }
+
+    fn zoned(self) bool {
+        const code = self.peek()
+        if code == 90 || code == 122 return true
+        code == 43 || code == 45
+    }
+
+    fn offset(&self) i64 {
+        const code = self.peek()
+        self.at += 1
+        if code == 90 || code == 122 return 0
+        const hours = self.fixed(2)
+        self.expect(58, ":")
+        const minutes = self.fixed(2)
+        if hours > 23 || minutes > 59 {
+            self.fail("no such offset")
+        }
+        const seconds = hours * 3600 + minutes * 60
+        if code == 45 return -seconds
+        seconds
+    }
+}
+
+fn whole(value i64) entry {
+    var out = newEntry(.Integer, .Closed)
+    out.held = .Whole(value)
+    out
+}
+
+fn real(value f64) entry {
+    var out = newEntry(.Float, .Closed)
+    out.held = .Real(value)
+    out
+}
+
+@total
+fn isExponent(code i32) bool
+ensures result == (code == 69 || code == 101)
+{
+    if code == 69 || code == 101 return true
+    false
+}
+
+fn baseOf(code i32) u64 {
+    if code == 120 return 16
+    if code == 111 return 8
+    if code == 98 return 2
+    0
+}
+
+// Returns the value of a digit, or the base when it is not one of its digits.
+fn digitIn(code i32, base u64) u64 {
+    const digit = u64.From(digitOf(code)) else {
+        return base
+    }
+    if digit < base return digit
+    base
+}

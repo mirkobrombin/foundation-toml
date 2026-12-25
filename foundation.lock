@@ -1,0 +1,9 @@
+format foundation.lock/v1
+root toml 0.1.0
+target linux
+package datetime 0.1.0 sha256:68c7e354430ac52f1e4632cbb7c4bcabe102d72b40c1ff8be54fb95935bdee94 registry foundation
+package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
+package vec 0.1.0 sha256:0a6ca78361aa52b02deac14d8be38e3042fb61d44c68bacd27f7d74674c02c35 registry foundation
+edge toml datetime
+edge toml reals
+edge toml vec

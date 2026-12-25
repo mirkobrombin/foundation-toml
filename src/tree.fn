@@ -1,0 +1,305 @@
+package toml
+
+import datetime
+import std.format
+import std.text
+import vec
+
+// Tells what a value is.
+enum Kind {
+    // A table, inline or not.
+    Table
+    // An array, of tables or of any values.
+    Array
+    // A string.
+    String
+    // A whole number of 64 bits with a sign.
+    Integer
+    // A real number.
+    Float
+    // True or false.
+    Bool
+    // A date and time with its distance from UTC.
+    Stamp
+    // A date and time without one.
+    DateTime
+    // A date alone.
+    Date
+    // A time of day alone.
+    Time
+}
+
+// Names a value of a document. It is good until the document changes.
+struct Node {
+    index usize
+}
+
+// A date and time that no zone is known for.
+struct Local {
+    // Holds the date.
+    Date datetime.Date
+    // Holds the time of day.
+    Clock datetime.Clock
+}
+
+enum held {
+    Nothing
+    Text(String)
+    Whole(i64)
+    Real(f64)
+    Truth(bool)
+    Moment(datetime.Stamp)
+    Wall(Local)
+}
+
+// Tells how a table or array came to be, and so what may still join it.
+enum origin {
+    // A value that is written in one place.
+    Closed
+    // A table that only the header of a table inside it names.
+    Implied
+    // A table with a header, or the whole document.
+    Header
+    // A table that dotted keys make.
+    Dotted
+    // An array that double brackets make.
+    Listed
+}
+
+struct entry {
+    kind Kind
+    origin origin
+    parent usize
+    next usize
+    first usize
+    last usize
+    count usize
+    // Holds where the value is written.
+    start u64
+    end u64
+    // Holds where its key starts, or its header.
+    opening u64
+    // Holds the end of the last line that gave this table a value.
+    tail u64
+    key String
+    held held
+}
+
+fn newEntry(kind Kind, origin origin) entry {
+    entry {
+        kind = kind
+        origin = origin
+        parent = 0
+        next = 0
+        first = 0
+        last = 0
+        count = 0
+        start = 0
+        end = 0
+        opening = 0
+        tail = 0
+        key = ""
+        held = .Nothing
+    }
+}
+
+// The values of a document. The first one is the table of the whole, so zero
+// also stands for no value where one is linked.
+struct tree {
+    entries vec.Vec<entry>
+    names vec.Map<usize>
+
+    fn add(&self, parent usize, $value entry) usize {
+        const index = self.entries.Len()
+        var added = value
+        added.parent = parent
+        self.entries.Push($added)
+        if index == 0 return 0
+        const last = self.last(parent)
+        discard self.entries.Edit(
+            parent,
+            fn(&above entry) void capture(index) {
+                if above.count == 0 {
+                    above.first = index
+                }
+                above.last = index
+                above.count += 1
+            }
+        )
+        if last > 0 {
+            discard self.entries.Edit(
+                last,
+                fn(&before entry) void capture(index) {
+                    before.next = index
+                }
+            )
+        }
+        index
+    }
+
+    fn addNamed(&self, parent usize, key String, $value entry) usize {
+        var named = value
+        named.key = text.Copy(key)
+        const index = self.add(parent, $named)
+        discard self.names.Set(nameOf(parent, key), index)
+        index
+    }
+
+    fn named(self, parent usize, key String) usize {
+        const found = self.names.At(nameOf(parent, key), same) else {
+            return 0
+        }
+        found
+    }
+
+    fn read(self, index usize, visit fn(entry) void) void {
+        discard self.entries.Visit(index, visit)
+    }
+
+    fn kind(self, index usize) Kind {
+        var out Kind = .Table
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.kind
+        })
+        out
+    }
+
+    fn origin(self, index usize) origin {
+        var out origin = .Closed
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.origin
+        })
+        out
+    }
+
+    fn parent(self, index usize) usize {
+        var out usize = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.parent
+        })
+        out
+    }
+
+    fn next(self, index usize) usize {
+        var out usize = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.next
+        })
+        out
+    }
+
+    fn first(self, index usize) usize {
+        var out usize = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.first
+        })
+        out
+    }
+
+    fn last(self, index usize) usize {
+        var out usize = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.last
+        })
+        out
+    }
+
+    fn count(self, index usize) usize {
+        var out usize = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.count
+        })
+        out
+    }
+
+    // Returns where a value is written.
+    fn span(self, index usize) span {
+        var out = span { start = 0 end = 0 }
+        self.read(index, fn(value entry) void capture(&out) {
+            out = span { start = value.start end = value.end }
+        })
+        out
+    }
+
+    fn opening(self, index usize) u64 {
+        var out u64 = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.opening
+        })
+        out
+    }
+
+    fn tail(self, index usize) u64 {
+        var out u64 = 0
+        self.read(index, fn(value entry) void capture(&out) {
+            out = value.tail
+        })
+        out
+    }
+
+    fn key(self, index usize) String {
+        var out = ""
+        self.read(index, fn(value entry) void capture(&out) {
+            out = text.Copy(value.key)
+        })
+        out
+    }
+
+    fn close(&self, index usize, start u64, end u64) void {
+        discard self.entries.Edit(
+            index,
+            fn(&value entry) void capture(start, end) {
+                value.start = start
+                value.end = end
+            }
+        )
+    }
+
+    fn open(&self, index usize, start u64) void {
+        discard self.entries.Edit(index, fn(&value entry) void capture(start) {
+            value.origin = .Header
+            value.opening = start
+        })
+    }
+
+    fn setTail(&self, index usize, end u64) void {
+        discard self.entries.Edit(index, fn(&value entry) void capture(end) {
+            value.tail = end
+        })
+    }
+
+    fn setOpening(&self, index usize, start u64) void {
+        discard self.entries.Edit(index, fn(&value entry) void capture(start) {
+            value.opening = start
+        })
+    }
+
+    fn item(self, parent usize, wanted usize) usize {
+        var at = self.first(parent)
+        var left = wanted
+        while at > 0 && left > 0 {
+            at = self.next(at)
+            left -= 1
+        }
+        at
+    }
+}
+
+struct span {
+    start u64
+    end u64
+}
+
+fn same(value usize) usize {
+    value
+}
+
+fn nameOf(parent usize, key String) String {
+    format.Usize(parent) + "." + key
+}
+
+fn newTree() tree {
+    var out = tree { entries = vec.New<entry>() names = vec.NewMap<usize>() }
+    discard out.add(0, newEntry(.Table, .Header))
+    out
+}

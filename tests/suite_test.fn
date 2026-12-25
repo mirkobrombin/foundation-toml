@@ -1,0 +1,198 @@
+package toml
+
+import datetime
+import reals
+import std.bytes
+import std.format
+import std.fs
+import std.parse
+import std.text
+import vec
+
+fn clockText(clock datetime.Clock) String {
+    const stamp = datetime.Combine(datetime.FromDays(0), clock, 0)
+    const whole = stamp.Text()
+    sliceOf(whole, 11, text.ByteLen(whole) - 1)
+}
+
+fn shownLocal(document Document, node Node) String {
+    const local = document.AsLocal(node) else {
+        return "no date"
+    }
+    const kind = document.Kind(node)
+    if kind == .Date return "date-local " + local.Date.Text()
+    if kind == .Time return "time-local " + clockText(local.Clock)
+    "datetime-local " + local.Date.Text() + "T" + clockText(local.Clock)
+}
+
+fn shownNumber(document Document, node Node) String {
+    match document.AsInteger(node) {
+        Some(value): {
+            return "integer " + format.I64(value)
+        }
+        None: {}
+    }
+    const value = document.AsFloat(node) else {
+        return "no number"
+    }
+    if value != value return "float nan"
+    "float " + format.U64(reals.Bits(value))
+}
+
+fn shownScalar(document Document, node Node) String {
+    const kind = document.Kind(node)
+    if kind == .String {
+        const value = document.AsString(node) else {
+            return "no string"
+        }
+        return "string " + format.U64(text.ByteLen(value)) + ":" + value
+    }
+    if kind == .Bool {
+        const value = document.AsBool(node) else {
+            return "no bool"
+        }
+        return "bool " + format.Bool(value)
+    }
+    if kind == .Stamp {
+        const value = document.AsStamp(node) else {
+            return "no stamp"
+        }
+        return "datetime " + value.Text()
+    }
+    if kind == .Integer || kind == .Float return shownNumber(document, node)
+    shownLocal(document, node)
+}
+
+fn shown(document Document, node Node) String {
+    const kind = document.Kind(node)
+    if kind != .Table && kind != .Array return shownScalar(document, node)
+    var parts = vec.New<String>()
+    document.Each(node, fn(inner Node) void capture(document, kind, &parts) {
+        if kind == .Array {
+            parts.Push(shown(document, inner))
+            return
+        }
+        parts.Push(document.Key(inner))
+    })
+    if kind == .Array {
+        return "[" + commas(parts) + "]"
+    }
+    parts.Sort(text.Compare)
+    var fields = vec.New<String>()
+    parts.Each(fn(at usize, key String) void capture(document, node, &fields) {
+        const inner = document.Field(node, key) else {
+            panic("no field " + key)
+        }
+        const size = format.U64(text.ByteLen(key))
+        fields.Push(size + ":" + key + "=" + shown(document, inner))
+    })
+    "{" + commas(fields) + "}"
+}
+
+fn commas(parts vec.Vec<String>) String {
+    var out = ""
+    parts.Each(fn(at usize, part String) void capture(&out) {
+        if at > 0 {
+            out += ","
+        }
+        out += part
+    })
+    out
+}
+
+struct counts {
+    valid i32
+    invalid i32
+}
+
+fn number(value String) u64 {
+    const read = parse.U64(value) else {
+        panic("number " + value)
+    }
+    read
+}
+
+fn cut(data bytes.Bytes, start u64, end u64) own bytes.Bytes {
+    const part = data.Slice(start, end) else {
+        panic("suite is cut short")
+    }
+    part
+}
+
+fn lineAt(data bytes.Bytes, start u64) String {
+    var end = start
+    while true {
+        const code = data.At(end) else {
+            panic("suite is cut short")
+        }
+        if code == 10 {
+            break
+        }
+        end += 1
+    }
+    const line = cut(data, start, end).Text() else {
+        panic("name")
+    }
+    line
+}
+
+fn check(name String, source bytes.Bytes, want String) void {
+    const document = source.Text() else {
+        // Text that is not UTF-8 never reaches the package.
+        if want != "" {
+            panic(name + " is not text")
+        }
+        return
+    }
+    match Parse(document) {
+        Ok(read): {
+            const got = shown(read, read.Root())
+            if got != want {
+                panic(name + ": " + got + "\nnot " + want)
+            }
+            expect(read.Text() == document)
+        }
+        Err(reason): {
+            if want != "" {
+                panic(name + ": " + reason)
+            }
+            expect(text.StartsWith(reason, "line "))
+        }
+    }
+}
+
+test "the toml-test suite passes" {
+    const data = fs.ReadBytesSync("testdata/suite.bin", 1048576) else {
+        panic("cannot read the suite")
+    }
+    const size = data.Len() else {
+        panic("length")
+    }
+    var at u64 = 0
+    var seen = counts { valid = 0 invalid = 0 }
+    while at < size {
+        const line = lineAt(data, at)
+        at += text.ByteLen(line) + 1
+        const first = text.Find(line, " ") else {
+            panic("line")
+        }
+        const sizes = sliceOf(line, first + 1, text.ByteLen(line))
+        const second = text.Find(sizes, " ") else {
+            panic("line")
+        }
+        const middle = at + number(sliceOf(sizes, 0, second))
+        const end = middle +
+            number(sliceOf(sizes, second + 1, text.ByteLen(sizes)))
+        const want = cut(data, middle, end).Text() else {
+            panic("want")
+        }
+        check(sliceOf(line, 0, first), cut(data, at, middle), want)
+        if want == "" {
+            seen.invalid += 1
+        } else {
+            seen.valid += 1
+        }
+        at = end
+    }
+    expect(seen.valid > 200 && seen.invalid > 400)
+}

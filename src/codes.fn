@@ -1,0 +1,45 @@
+package toml
+
+// Reports whether a byte is a decimal digit.
+@total
+fn isDigit(code i32) bool
+ensures result == (code >= 48 && code <= 57)
+{
+    if code < 48 || code > 57 return false
+    true
+}
+
+// Reports whether a byte may stand in a key without quotes.
+@total
+fn isBare(code i32) bool
+ensures !result || (code >= 45 && code <= 122)
+{
+    if isDigit(code) return true
+    if code >= 65 && code <= 90 return true
+    if code >= 97 && code <= 122 return true
+    if code == 45 || code == 95 return true
+    false
+}
+
+// Reports whether a control character may not be written as it is. Tab may,
+// and the end of the document reads as -1.
+@total
+fn isForbidden(code i32) bool
+ensures !result || code < 128
+{
+    if code == 9 return false
+    if code >= 0 && code < 32 return true
+    if code == 127 return true
+    false
+}
+
+// Returns the value of a digit of any base up to sixteen, or 16.
+@total
+fn digitOf(code i32) i32
+ensures result >= 0 && result <= 16
+{
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 65 && code <= 70 return code - 55
+    if code >= 97 && code <= 102 return code - 87
+    16
+}

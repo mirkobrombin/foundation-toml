@@ -1,0 +1,149 @@
+package toml
+
+import std.text
+
+fn parsed(source String) Document {
+    const document = Parse(source) else reason {
+        panic(reason)
+    }
+    document
+}
+
+fn sample() String {
+    "# Settings\nname = \"old\" # shown\n\n" +
+        "[server]\nport = 80 # default\nlimits = { low = 1, high = 9 }\n" +
+        "\n# Where to look\n[[path]]\nat = \"/a\"\n[[path]]\nat = \"/b\"\n"
+}
+
+fn set(&document Document, path String, written String) void {
+    document.Set(path, written) else reason {
+        panic(path + ": " + reason)
+    }
+}
+
+fn remove(&document Document, path String) bool {
+    const done = document.Remove(path) else reason {
+        panic(path + ": " + reason)
+    }
+    done
+}
+
+fn expectText(document Document, want String) void {
+    const got = document.Text()
+    if got != want {
+        panic("got\n" + got + "\nwant\n" + want)
+    }
+}
+
+test "values change in place and comments stay" {
+    var document = parsed(sample())
+    set(&document, "server.port", "8080")
+    document.SetString("name", "new \"one\"\n") else reason {
+        panic(reason)
+    }
+    set(&document, "path.1.at", "'/c'")
+    set(&document, "server.limits.high", "10")
+    expectText(
+        document,
+        "# Settings\nname = \"new \\\"one\\\"\\n\" # shown\n\n" +
+        "[server]\nport = 8080 # default\n" +
+        "limits = { low = 1, high = 10 }\n\n# Where to look\n" +
+        "[[path]]\nat = \"/a\"\n[[path]]\nat = '/c'\n"
+    )
+    const name = document.String("name") else {
+        panic("name")
+    }
+    expect(name == "new \"one\"\n")
+}
+
+test "new values join their table" {
+    var document = parsed(sample())
+    set(&document, "server.host", "\"::1\"")
+    set(&document, "server.limits.mid", "5")
+    set(&document, "debug", "true")
+    set(&document, "path.0.kind", "1")
+    set(&document, "log.\"a b\".level", "2")
+    expectText(
+        document,
+        "# Settings\nname = \"old\" # shown\ndebug = true\n\n" +
+        "[server]\nport = 80 # default\n" +
+        "limits = { low = 1, high = 9, mid = 5 }\nhost = \"::1\"\n" +
+        "\n# Where to look\n[[path]]\nat = \"/a\"\nkind = 1\n" +
+        "[[path]]\nat = \"/b\"\n\n[log.\"a b\"]\nlevel = 2\n"
+    )
+}
+
+test "a document is made from nothing" {
+    var document = New()
+    set(&document, "title", "\"x\"")
+    set(&document, "a.b", "[1, 2]")
+    set(&document, "a.c", "{}")
+    set(&document, "a.c.d", "1")
+    expectText(
+        document,
+        "title = \"x\"\n\n[a]\nb = [1, 2]\nc = { d = 1 }\n"
+    )
+}
+
+test "values and tables are removed" {
+    var document = parsed(sample())
+    expect(remove(&document, "server.limits.low"))
+    expect(remove(&document, "path.0"))
+    expect(remove(&document, "name") && !remove(&document, "name"))
+    expectText(
+        document,
+        "# Settings\n\n[server]\nport = 80 # default\n" +
+        "limits = { high = 9 }\n\n# Where to look\n" +
+        "[[path]]\nat = \"/b\"\n"
+    )
+    expect(remove(&document, "server"))
+    expectText(
+        document,
+        "# Settings\n\n\n# Where to look\n[[path]]\nat = \"/b\"\n"
+    )
+    var dotted = parsed(
+        "a.b = 1\nc = 2\na.d.e = 3\n[f.g]\n[f.h]\nx = [1, 2, 3]"
+    )
+    expect(remove(&dotted, "a") && remove(&dotted, "f.h.x.2"))
+    expect(remove(&dotted, "f.h.x.0") && remove(&dotted, "f.g"))
+    expectText(dotted, "c = 2\n[f.h]\nx = [2]")
+    set(&dotted, "f.h.y", "1")
+    expectText(dotted, "c = 2\n[f.h]\nx = [2]\ny = 1\n")
+    expect(remove(&dotted, "f"))
+    expectText(dotted, "c = 2\n")
+}
+
+test "a change that would break the document is refused" {
+    var document = parsed(sample())
+    const wrong = ["name", "server", "server.port.deep", "a..b", ""]
+    for path in wrong {
+        match document.Set(path, "]") {
+            Ok: panic("set " + path)
+            Err(reason): expect(reason != "")
+        }
+    }
+    match document.Set("server", "1") {
+        Ok: fail(0)
+        Err(reason): expect(text.Contains(reason, "header"))
+    }
+    expectText(document, sample())
+}
+
+test "errors tell the place" {
+    match Parse("a = 1\nb = \"é\" x\n") {
+        Ok(document): fail(0)
+        Err(reason): expect(
+            reason == "line 2, column 9: expected the end of the line"
+        )
+    }
+    var deep = ""
+    var index = 0
+    while index < 5000 {
+        deep += "["
+        index += 1
+    }
+    match Parse("a = " + deep) {
+        Ok(document): fail(0)
+        Err(reason): expect(text.Contains(reason, "too deeply"))
+    }
+}
